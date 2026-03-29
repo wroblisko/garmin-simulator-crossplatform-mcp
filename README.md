@@ -1,57 +1,70 @@
-# connectiq-simulator-mcp
+# garmin-simulator-crossplatform-mcp
 
-MCP server for automating the **Garmin Connect IQ Simulator** on Windows.
+Cross-platform MCP server for automating the **Garmin Connect IQ Simulator** on **Windows and macOS**.
 
 Send keys, take screenshots, build apps, and push them to the simulator – all from an AI assistant (Claude Code, Cursor, etc.) via the [Model Context Protocol](https://modelcontextprotocol.io).
+
+> **Forked from** [thomaszipf/connectiq-simulator-mcp](https://github.com/thomaszipf/connectiq-simulator-mcp) with macOS support and workflow improvements.
 
 ## Tools
 
 | Tool | Description |
 |------|-------------|
-| `find_simulator` | Detect the running simulator window (handle, title, bounds) |
-| `send_key` | Send a single key press: `up`, `down`, `enter`, `esc`, `menu`, `back` |
-| `send_key_sequence` | Send multiple keys with configurable delays |
+| `init` | **Call first.** Detects platform, finds SDK/Java paths, locates simulator window, checks permissions |
+| `send_key` | Send a key press: `up`, `down`, `enter`, `esc`, `menu`, `back`, `open_widget` |
+| `test_sequence` | **Preferred.** Interleaved deploy/key/screenshot steps in one call |
 | `screenshot` | Capture the simulator window as PNG |
-| `test_sequence` | Interleaved keys + screenshots for visual UI testing |
 | `launch_simulator` | Start the CIQ Simulator (auto-detects SDK path) |
 | `build_app` | Compile a Connect IQ project with `monkeyc` |
 | `push_app` | Push a `.prg` to the running simulator with `monkeydo` |
 
+### Key Reference
+
+| Key | Effect |
+|-----|--------|
+| `open_widget` | DOWN + DOWN + ENTER — navigate from watch face into a widget (use after push) |
+| `up` / `down` | Scroll through lists |
+| `enter` | Select / confirm |
+| `esc` / `back` | Go back |
+| `menu` | Open menu (F3) |
+
 ## Requirements
 
-- **Windows 10/11** (uses Win32 APIs via PowerShell)
-- **Node.js** >= 18
-- **Garmin Connect IQ SDK** installed via the SDK Manager
-- **Java JDK** (for building apps – auto-detected from `JAVA_HOME` or common paths)
-- **PowerShell** (included with Windows)
+**Both platforms:**
+- Node.js >= 18
+- Garmin Connect IQ SDK installed via the SDK Manager
+- Java JDK (auto-detected from `JAVA_HOME` or common paths)
+
+**macOS:**
+- Accessibility permissions (for key sending via System Events)
+- Screen Recording permissions (for screenshots)
+- `swift` CLI available (for window discovery)
+
+**Windows:**
+- Windows 10/11 (uses Win32 APIs via PowerShell)
+- PowerShell (included with Windows)
 
 ## Installation
 
 ```bash
-npm install -g connectiq-simulator-mcp
-```
-
-Or clone and build locally:
-
-```bash
-git clone https://github.com/thomaszipf/connectiq-simulator-mcp.git
-cd connectiq-simulator-mcp
+git clone https://github.com/wroblisko/garmin-simulator-crossplatform-mcp.git
+cd garmin-simulator-crossplatform-mcp
 npm install
 npm run build
 ```
 
 ## Configuration
 
-### Claude Code
+### Claude Code (global)
 
-Add to your `~/.claude/settings.json`:
+Add to `~/.claude.json`:
 
 ```json
 {
   "mcpServers": {
     "connectiq-simulator": {
       "command": "node",
-      "args": ["C:/path/to/connectiq-simulator-mcp/dist/index.js"]
+      "args": ["/path/to/garmin-simulator-crossplatform-mcp/dist/index.js"]
     }
   }
 }
@@ -66,71 +79,61 @@ Add to `claude_desktop_config.json`:
   "mcpServers": {
     "connectiq-simulator": {
       "command": "node",
-      "args": ["C:/path/to/connectiq-simulator-mcp/dist/index.js"]
+      "args": ["/path/to/garmin-simulator-crossplatform-mcp/dist/index.js"]
     }
   }
 }
 ```
 
-### Cursor / VS Code
-
-Add to your MCP settings with the same `command` and `args`.
-
 ## How It Works
 
-The server uses **PowerShell** subprocess calls to interact with Win32 APIs:
+The server auto-detects the platform on `init` and routes all calls to the appropriate implementation.
 
-- **Window detection**: `Get-Process` + `GetWindowRect` to find the simulator
-- **Key sending**: `SetForegroundWindow` + `SendKeys.SendWait` for key presses
-- **Screenshots**: `Graphics.CopyFromScreen` to capture the window region
-- **Building/pushing**: Shells out to `monkeyc.bat` / `monkeydo.bat`
+**macOS:**
+- Window discovery: Swift + CoreGraphics `CGWindowListCopyWindowInfo`
+- Key sending: `osascript` → System Events `key code`
+- Screenshots: `screencapture -l <windowId>`
+- Build/push: shells out to `monkeyc` / `monkeydo`
 
-No native Node.js modules are needed – everything works through PowerShell.
+**Windows:**
+- Window detection: PowerShell + Win32 `GetWindowRect`
+- Key sending: PowerShell `SetForegroundWindow` + `SendKeys.SendWait`
+- Screenshots: PowerShell `Graphics.CopyFromScreen`
+- Build/push: shells out to `monkeyc.bat` / `monkeydo.bat`
 
-### Simulator Key Mapping
+## Recommended Workflow
 
-| Simulator Button | Key |
-|-----------------|-----|
-| UP | `up` (Up arrow) |
-| DOWN | `down` (Down arrow) |
-| ENTER / START | `enter` (Enter) |
-| BACK / ESC | `esc` (Escape) |
-| MENU | `menu` (F3) |
-
-## Example Usage
-
-Once configured, you can ask your AI assistant:
-
-> "Take a screenshot of the simulator"
-
-> "Send enter key to the simulator"
-
-> "Build my padel-tracker app and push it to the simulator"
-
-> "Send this key sequence: enter, wait 1s, down, wait 500ms, enter"
-
-> "Run a test sequence: screenshot, press enter, screenshot, press down, screenshot — so I can see each state"
-
-### test_sequence Example
-
-The `test_sequence` tool runs a full scripted interaction in one call — keys and screenshots interleaved — and returns all captured frames inline so you can visually verify each app state:
+Always start with `init`. The preferred way to build, deploy and verify is a single `test_sequence` call with `deploy_and_open`:
 
 ```json
 {
   "steps": [
-    { "action": "screenshot", "label": "initial" },
-    { "action": "key", "key": "enter", "delay": 800 },
-    { "action": "screenshot", "label": "after_enter" },
+    {
+      "action": "deploy_and_open",
+      "project_path": "/path/to/widget",
+      "prg_path": "/path/to/widget/App.prg",
+      "device": "fenix7"
+    },
+    { "action": "screenshot", "label": "initial_view" },
     { "action": "key", "key": "down", "delay": 500 },
-    { "action": "screenshot", "label": "after_down" },
-    { "action": "wait", "ms": 1000 },
-    { "action": "screenshot", "label": "final" }
+    { "action": "screenshot", "label": "after_scroll" }
   ]
 }
 ```
 
-The response contains interleaved text labels and PNG images — the AI can see exactly what happened at each step and evaluate the UI.
+`deploy_and_open` combines `build_app` → `push_app` → `open_widget` (DOWN+DOWN+ENTER) in one step.
+
+### Manual workflow
+
+```
+1. init
+2. launch_simulator  (if not already running)
+3. build_app         project_path, optional: jungle_file, device
+4. push_app          prg_path
+5. send_key          open_widget
+6. screenshot / test_sequence
+```
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE)
