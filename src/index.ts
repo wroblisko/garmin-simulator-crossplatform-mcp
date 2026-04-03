@@ -19,10 +19,50 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import * as sim from "./simulator.js";
 
-const server = new McpServer({
-  name: "connectiq-simulator",
-  version: "0.1.0",
-});
+const server = new McpServer(
+  { name: "connectiq-simulator", version: "0.1.0" },
+  {
+    instructions: `
+Garmin Connect IQ Simulator MCP server. Allows building, deploying, and interactively testing CIQ widgets/apps directly in the simulator.
+
+## Required first step
+Always call init() before anything else. It detects the platform, SDK path, Java path, simulator window, and verifies permissions. If the simulator is not running yet, call launch_simulator() first, then init().
+
+## Fastest workflow: build → deploy → open widget
+Use test_sequence() with a deploy_and_open step as the first action. This single call handles build, push, navigation into the widget, and captures screenshots — all in one round-trip:
+
+  test_sequence([
+    { "action": "deploy_and_open", "project_path": "/abs/path/to/project", "prg_path": "/abs/path/to/project/build/App.prg" },
+    { "action": "screenshot", "label": "initial" },
+    { "action": "key", "key": "down", "delay": 500 },
+    { "action": "screenshot", "label": "after_down" }
+  ])
+
+You can also call build_app(), push_app(), and send_key() separately, but test_sequence() is faster and returns all screenshots inline.
+
+## Jungle files and build targets
+A Connect IQ project can have multiple .jungle files controlling what gets compiled:
+- monkey.jungle — default project file, used when no jungle_file is specified
+- :testonly target — build with a jungle file that includes unit tests (e.g. monkey_test.jungle or a file that adds the tests/ source folder). Pass it as jungle_file in build_app() or in the deploy_and_open step.
+- :notest target — build the release version without tests, usually the default monkey.jungle
+
+Example: to run unit tests, pass jungle_file pointing to the test jungle, e.g.:
+  { "action": "deploy_and_open", "project_path": "/path/project", "prg_path": "/path/project/build/AppTest.prg", "jungle_file": "/path/project/monkey_test.jungle" }
+
+The prg_path must match what the build actually produces — check the build output for the exact filename.
+
+## App settings injection (-a flag)
+Use app_settings in push_app() or deploy_and_open to inject a settings file into the simulator via monkeydo -a.
+Format: "local/path/dev-settings.json:GARMIN/Settings/app-settings.json"
+The left side is a local file path, the right side is the destination path on the simulated device.
+Example: push_app({ prg_path: "...", app_settings: "dev-settings.json:GARMIN/Settings/app-settings.json" })
+
+## Key reference
+up, down, enter, esc, menu, back — standard watch buttons
+open_widget — shortcut that sends DOWN + DOWN + ENTER to navigate from the watch face into the first widget in the list
+`,
+  },
+);
 
 // ── init ────────────────────────────────────────────────────────────────────
 
@@ -143,6 +183,12 @@ const stepSchema = z.discriminatedUnion("action", [
     prg_path: z.string().describe("Absolute path to the compiled .prg file to push"),
     jungle_file: z.string().optional().describe("Path to .jungle file (defaults to monkey.jungle in project_path)"),
     device: z.string().optional().describe("Target device (default: fenix7)"),
+    app_settings: z
+      .string()
+      .optional()
+      .describe(
+        "Optional -a flag value for monkeydo: inject an app settings file. Format: 'local/dev-settings.json:GARMIN/Settings/app-settings.json'",
+      ),
   }),
 ]);
 
@@ -298,13 +344,19 @@ server.tool(
 
 server.tool(
   "push_app",
-  "Push a compiled .prg file to the running Garmin Connect IQ Simulator using monkeydo. Requires 'init' first. The simulator must be running. Pass the absolute path to the .prg file (usually in the build/ subdirectory after build_app). After pushing, the simulator returns to the watch face — call 'open_widget' to navigate into the widget (sends DOWN to select it, then ENTER to open it).",
+  "Push a compiled .prg file to the running Garmin Connect IQ Simulator using monkeydo. Requires 'init' first. The simulator must be running. Pass the absolute path to the .prg file (usually in the build/ subdirectory after build_app). After pushing, the simulator returns to the watch face — call 'open_widget' to navigate into the widget (sends DOWN to select it, then ENTER to open it). Use app_settings to inject a settings file via the monkeydo -a flag (format: 'local/path.json:GARMIN/Settings/app-settings.json').",
   {
     prg_path: z.string().describe("Absolute path to the compiled .prg file"),
     device: z.string().optional().describe("Target device (default: fenix7)"),
     sdk_path: z.string().optional().describe("Path to SDK bin directory (auto-detected if omitted)"),
+    app_settings: z
+      .string()
+      .optional()
+      .describe(
+        "Optional -a flag value for monkeydo: inject an app settings file. Format: 'local/dev-settings.json:GARMIN/Settings/app-settings.json'",
+      ),
   },
-  async ({ prg_path, device, sdk_path }) => {
+  async ({ prg_path, device, sdk_path, app_settings }) => {
     if (!sim.isInitialized()) {
       return {
         content: [
@@ -321,6 +373,7 @@ server.tool(
         prgPath: prg_path,
         device,
         sdkPath: sdk_path,
+        appSettings: app_settings,
       });
       return { content: [{ type: "text", text: result }] };
     } catch (e: any) {

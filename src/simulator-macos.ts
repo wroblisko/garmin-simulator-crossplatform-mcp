@@ -548,7 +548,7 @@ async function testSequence(steps: TestStep[], outputDir?: string): Promise<Test
       log.push("DEPLOY:build");
       await buildApp({ projectPath: step.project_path, jungleFile: step.jungle_file, device: step.device });
       log.push("DEPLOY:push");
-      await pushApp({ prgPath: step.prg_path, device: step.device });
+      await pushApp({ prgPath: step.prg_path, device: step.device, appSettings: step.app_settings });
       log.push("DEPLOY:open_widget");
       await sendKey("open_widget");
       await new Promise((r) => setTimeout(r, 800));
@@ -662,6 +662,7 @@ async function pushApp(opts: {
   prgPath: string;
   device?: string;
   sdkPath?: string;
+  appSettings?: string;
 }): Promise<string> {
   const sdk = opts.sdkPath ?? cachedSdkPath ?? (await findSdkPath());
   if (!sdk) {
@@ -681,7 +682,8 @@ async function pushApp(opts: {
   }
 
   const javaBinDir = dirname(java);
-  const cmd = `"${monkeydo}" "${opts.prgPath}" ${device}`;
+  const appSettingsFlag = opts.appSettings ? ` -a "${opts.appSettings}"` : "";
+  const cmd = `"${monkeydo}" "${opts.prgPath}" ${device}${appSettingsFlag}`;
 
   // monkeydo on macOS stays running after push — spawn detached and don't wait
   const { spawn } = await import("child_process");

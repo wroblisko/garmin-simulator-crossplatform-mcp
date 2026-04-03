@@ -439,7 +439,7 @@ async function testSequence(
       allLog.push("DEPLOY:build");
       await buildApp({ projectPath: step.project_path, jungleFile: step.jungle_file, device: step.device });
       allLog.push("DEPLOY:push");
-      await pushApp({ prgPath: step.prg_path, device: step.device });
+      await pushApp({ prgPath: step.prg_path, device: step.device, appSettings: step.app_settings });
       allLog.push("DEPLOY:open_widget");
       await sendKey("open_widget");
       await new Promise((r) => setTimeout(r, 800));
@@ -582,6 +582,7 @@ async function pushApp(opts: {
   prgPath: string;
   device?: string;
   sdkPath?: string;
+  appSettings?: string;
 }): Promise<string> {
   const sdk = opts.sdkPath ?? cachedSdkPath ?? (await findSdkPath());
   if (!sdk) throw new Error("SDK path not found.");
@@ -595,7 +596,8 @@ async function pushApp(opts: {
   if (!existsSync(opts.prgPath)) throw new Error(`PRG file not found: ${opts.prgPath}`);
 
   const javaDir = join(java, "..");
-  const cmd = `cmd.exe /C "set PATH=${javaDir};%PATH% && "${monkeydo}" "${opts.prgPath}" ${device}"`;
+  const appSettingsFlag = opts.appSettings ? ` -a "${opts.appSettings}"` : "";
+  const cmd = `cmd.exe /C "set PATH=${javaDir};%PATH% && "${monkeydo}" "${opts.prgPath}" ${device}${appSettingsFlag}"`;
 
   const { stdout, stderr } = await execAsync(cmd, {
     timeout: 60000,

@@ -117,6 +117,7 @@ export async function pushApp(opts: {
   prgPath: string;
   device?: string;
   sdkPath?: string;
+  appSettings?: string;
 }): Promise<string> {
   requireInit();
   return platform!.pushApp(opts);

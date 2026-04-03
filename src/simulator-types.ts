@@ -25,7 +25,7 @@ export type TestStep =
   | { action: "screenshot"; label: string }
   | { action: "key"; key: SimKey; delay?: number }
   | { action: "wait"; ms: number }
-  | { action: "deploy_and_open"; project_path: string; prg_path: string; jungle_file?: string; device?: string };
+  | { action: "deploy_and_open"; project_path: string; prg_path: string; jungle_file?: string; device?: string; app_settings?: string };
 
 export interface TestFrame {
   label: string;
@@ -67,5 +67,5 @@ export interface SimulatorPlatform {
   // SDK operations (use cached paths from init, fall back to params)
   launchSimulator(sdkPath?: string): Promise<string>;
   buildApp(opts: { projectPath: string; jungleFile?: string; device?: string; sdkPath?: string }): Promise<string>;
-  pushApp(opts: { prgPath: string; device?: string; sdkPath?: string }): Promise<string>;
+  pushApp(opts: { prgPath: string; device?: string; sdkPath?: string; appSettings?: string }): Promise<string>;
 }
