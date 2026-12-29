@@ -2,20 +2,25 @@
  * Cross-platform bridge/router for the Connect IQ Simulator.
  *
  * Dynamically loads the correct platform implementation (macOS or Windows),
- * tracks initialization state, and guards all operations behind an init gate.
+ * and initializes it on first use.
  */
 
 import type {
   SimulatorPlatform,
   InitResult,
   SimKey,
+  ScreenshotCropOpts,
   TestStep,
   TestResult,
+  BuildOpts,
+  PushOpts,
+  TouchOpts,
 } from "./simulator-types.js";
 
 export type {
   WindowInfo,
   SimKey,
+  ScreenshotCropOpts,
   TestStep,
   TestFrame,
   TestResult,
@@ -53,24 +58,17 @@ async function loadPlatform(): Promise<SimulatorPlatform> {
 }
 
 // ---------------------------------------------------------------------------
-// Init gate
+// Lazy init: tools work without an explicit init() call
 // ---------------------------------------------------------------------------
 
-function requireInit(): void {
-  if (!initialized) {
-    throw new Error(
-      "Server not initialized. Call the 'init' tool first to detect platform, SDK, Java, and simulator window.",
-    );
-  }
+async function ready(): Promise<SimulatorPlatform> {
+  if (!initialized) await init();
+  return platform!;
 }
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
-
-export function isInitialized(): boolean {
-  return initialized;
-}
 
 export async function init(): Promise<InitResult> {
   const p = await loadPlatform();
@@ -80,45 +78,51 @@ export async function init(): Promise<InitResult> {
 }
 
 export async function sendKey(key: SimKey): Promise<string> {
-  requireInit();
-  return platform!.sendKey(key);
+  return (await ready()).sendKey(key);
 }
 
-
-export async function screenshot(): Promise<Buffer> {
-  requireInit();
-  return platform!.screenshot();
+export async function screenshot(opts?: ScreenshotCropOpts): Promise<Buffer> {
+  return (await ready()).screenshot(opts);
 }
 
-export async function testSequence(
-  steps: TestStep[],
-  outputDir?: string,
-): Promise<TestResult> {
-  requireInit();
-  return platform!.testSequence(steps, outputDir);
+export async function testSequence(steps: TestStep[], outputDir?: string): Promise<TestResult> {
+  return (await ready()).testSequence(steps, outputDir);
 }
 
 export async function launchSimulator(sdkPath?: string): Promise<string> {
-  requireInit();
-  return platform!.launchSimulator(sdkPath);
+  return (await ready()).launchSimulator(sdkPath);
 }
 
-export async function buildApp(opts: {
-  projectPath: string;
-  jungleFile?: string;
-  device?: string;
-  sdkPath?: string;
-}): Promise<string> {
-  requireInit();
-  return platform!.buildApp(opts);
+export async function buildApp(opts: BuildOpts): Promise<string> {
+  return (await ready()).buildApp(opts);
 }
 
-export async function pushApp(opts: {
-  prgPath: string;
-  device?: string;
-  sdkPath?: string;
-  appSettings?: string;
-}): Promise<string> {
-  requireInit();
-  return platform!.pushApp(opts);
+export async function pushApp(opts: PushOpts): Promise<string> {
+  return (await ready()).pushApp(opts);
+}
+
+const MAC_ONLY = "This tool is only implemented on macOS so far.";
+
+export async function runTests(opts: BuildOpts): Promise<{ passed: boolean; text: string }> {
+  const p = await ready();
+  if (!p.runTests) throw new Error(MAC_ONLY);
+  return p.runTests(opts);
+}
+
+export async function appLog(clear?: boolean): Promise<string> {
+  const p = await ready();
+  if (!p.appLog) throw new Error(MAC_ONLY);
+  return p.appLog(clear);
+}
+
+export async function touch(opts: TouchOpts): Promise<string> {
+  const p = await ready();
+  if (!p.touch) throw new Error(MAC_ONLY);
+  return p.touch(opts);
+}
+
+export async function pressButton(button: string, holdMs?: number, device?: string): Promise<string> {
+  const p = await ready();
+  if (!p.pressButton) throw new Error(MAC_ONLY);
+  return p.pressButton(button, holdMs, device);
 }

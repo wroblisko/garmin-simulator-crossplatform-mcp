@@ -14,12 +14,19 @@ import { existsSync } from "fs";
 import type {
   WindowInfo,
   SimKey,
+  ScreenshotCropOpts,
   TestStep,
   TestFrame,
   TestResult,
   InitCheck,
   InitResult,
   SimulatorPlatform,
+  BuildOpts,
+} from "./simulator-types.js";
+import {
+  DEVICE_CROP_PRESETS,
+  SCREENSHOT_MAX_WIDTH,
+  SCREENSHOT_JPEG_QUALITY,
 } from "./simulator-types.js";
 
 const execAsync = promisify(exec);
@@ -44,6 +51,7 @@ const KEY_MAP: Partial<Record<SimKey, string>> = {
 let cached: WindowInfo | null = null;
 let cachedSdkPath: string | null = null;
 let cachedJavaPath: string | null = null;
+let cachedDevice: string | null = null;
 
 // ---------------------------------------------------------------------------
 // PowerShell runner
@@ -186,9 +194,29 @@ async function findJavaPath(): Promise<string | null> {
 // Screenshot capture helper
 // ---------------------------------------------------------------------------
 
-async function _captureWindow(info: WindowInfo): Promise<Buffer> {
-  const outFile = join(tmpdir(), `ciq_screenshot_${randomUUID().slice(0, 8)}.png`);
+async function _captureWindow(info: WindowInfo, cropOpts?: ScreenshotCropOpts): Promise<Buffer> {
+  const outFile = join(tmpdir(), `ciq_screenshot_${randomUUID().slice(0, 8)}.jpg`);
   const outFileEscaped = outFile.replace(/\\/g, "\\\\");
+  const device = cropOpts?.device ?? cachedDevice;
+  const preset = cropOpts?.crop && device ? DEVICE_CROP_PRESETS[device] : undefined;
+
+  const cropLines: string[] = [];
+  if (preset) {
+    cropLines.push(
+      `$cropSize = [Math]::Round($w * ${preset.sizeRatio})`,
+      `$cropX = [Math]::Max(0, [Math]::Round($w * ${preset.centerX} - $cropSize / 2))`,
+      `$cropY = [Math]::Max(0, [Math]::Round($h * ${preset.centerY} - $cropSize / 2))`,
+      `$clampedSize = [Math]::Min($cropSize, [Math]::Min($w - $cropX, $h - $cropY))`,
+      "$cropped = New-Object System.Drawing.Bitmap($clampedSize, $clampedSize)",
+      "$cgfx = [System.Drawing.Graphics]::FromImage($cropped)",
+      `$cgfx.DrawImage($bmp, (New-Object System.Drawing.Rectangle(0, 0, $clampedSize, $clampedSize)), (New-Object System.Drawing.Rectangle($cropX, $cropY, $clampedSize, $clampedSize)), [System.Drawing.GraphicsUnit]::Pixel)`,
+      "$cgfx.Dispose()",
+      "$bmp.Dispose()",
+      "$bmp = $cropped",
+      "$w = $clampedSize",
+      "$h = $clampedSize",
+    );
+  }
 
   const script = [
     'Add-Type @"',
@@ -209,7 +237,22 @@ async function _captureWindow(info: WindowInfo): Promise<Buffer> {
     "$gfx = [System.Drawing.Graphics]::FromImage($bmp)",
     "$gfx.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))",
     "$gfx.Dispose()",
-    `$bmp.Save("${outFileEscaped}")`,
+    ...cropLines,
+    `$maxW = ${SCREENSHOT_MAX_WIDTH}`,
+    "if ($w -gt $maxW) {",
+    "    $newH = [Math]::Round($h * $maxW / $w)",
+    "    $resized = New-Object System.Drawing.Bitmap($maxW, $newH)",
+    "    $rgfx = [System.Drawing.Graphics]::FromImage($resized)",
+    "    $rgfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic",
+    "    $rgfx.DrawImage($bmp, 0, 0, $maxW, $newH)",
+    "    $rgfx.Dispose()",
+    "    $bmp.Dispose()",
+    "    $bmp = $resized",
+    "}",
+    "$jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }",
+    "$encoderParams = New-Object System.Drawing.Imaging.EncoderParameters(1)",
+    `$encoderParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]${SCREENSHOT_JPEG_QUALITY})`,
+    `$bmp.Save("${outFileEscaped}", $jpegCodec, $encoderParams)`,
     "$bmp.Dispose()",
     'Write-Output "ok"',
   ].join("\r\n");
@@ -359,10 +402,10 @@ async function sendKeySequence(
   });
 }
 
-async function screenshot(): Promise<Buffer> {
+async function screenshot(opts?: ScreenshotCropOpts): Promise<Buffer> {
   return withRetry(async () => {
     const info = await ensureHandle();
-    return _captureWindow(info);
+    return _captureWindow(info, opts);
   });
 }
 
@@ -392,7 +435,7 @@ async function testSequence(
   }
   segments.push(current);
 
-  const psHeader = (hwnd: string) => [
+  const psHeader = (hwnd: string, preset?: { centerX: number; centerY: number; sizeRatio: number }) => [
     'Add-Type @"',
     "using System;",
     "using System.Runtime.InteropServices;",
@@ -412,7 +455,7 @@ async function testSequence(
     "[W]::SetForegroundWindow($hwnd) | Out-Null",
     "Start-Sleep -Milliseconds 300",
     "",
-    "function Snap($name) {",
+    "function Snap($name, [bool]$doCrop = $false) {",
     "    Start-Sleep -Milliseconds 400",
     "    $rect = New-Object W+RECT",
     "    [W]::GetWindowRect($hwnd, [ref]$rect) | Out-Null",
@@ -422,8 +465,38 @@ async function testSequence(
     "    $gfx = [System.Drawing.Graphics]::FromImage($bmp)",
     "    $gfx.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))",
     "    $gfx.Dispose()",
-    '    $file = Join-Path $outDir "$name.png"',
-    "    $bmp.Save($file)",
+    ...(preset ? [
+      "    if ($doCrop) {",
+      `        $cropSize = [Math]::Round($w * ${preset.sizeRatio})`,
+      `        $cropX = [Math]::Max(0, [Math]::Round($w * ${preset.centerX} - $cropSize / 2))`,
+      `        $cropY = [Math]::Max(0, [Math]::Round($h * ${preset.centerY} - $cropSize / 2))`,
+      `        $clampedSize = [Math]::Min($cropSize, [Math]::Min($w - $cropX, $h - $cropY))`,
+      "        $cropped = New-Object System.Drawing.Bitmap($clampedSize, $clampedSize)",
+      "        $cgfx = [System.Drawing.Graphics]::FromImage($cropped)",
+      "        $cgfx.DrawImage($bmp, (New-Object System.Drawing.Rectangle(0, 0, $clampedSize, $clampedSize)), (New-Object System.Drawing.Rectangle($cropX, $cropY, $clampedSize, $clampedSize)), [System.Drawing.GraphicsUnit]::Pixel)",
+      "        $cgfx.Dispose()",
+      "        $bmp.Dispose()",
+      "        $bmp = $cropped",
+      "        $w = $clampedSize",
+      "        $h = $clampedSize",
+      "    }",
+    ] : []),
+    `    $maxW = ${SCREENSHOT_MAX_WIDTH}`,
+    "    if ($w -gt $maxW) {",
+    "        $newH = [Math]::Round($h * $maxW / $w)",
+    "        $resized = New-Object System.Drawing.Bitmap($maxW, $newH)",
+    "        $rgfx = [System.Drawing.Graphics]::FromImage($resized)",
+    "        $rgfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic",
+    "        $rgfx.DrawImage($bmp, 0, 0, $maxW, $newH)",
+    "        $rgfx.Dispose()",
+    "        $bmp.Dispose()",
+    "        $bmp = $resized",
+    "    }",
+    "    $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }",
+    "    $encoderParams = New-Object System.Drawing.Imaging.EncoderParameters(1)",
+    `    $encoderParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]${SCREENSHOT_JPEG_QUALITY})`,
+    '    $file = Join-Path $outDir "$name.jpg"',
+    "    $bmp.Save($file, $jpegCodec, $encoderParams)",
     "    $bmp.Dispose()",
     '    Write-Output "FRAME:$name"',
     "}",
@@ -437,23 +510,32 @@ async function testSequence(
     if (segment[0].action === "deploy_and_open") {
       const step = segment[0];
       allLog.push("DEPLOY:build");
-      await buildApp({ projectPath: step.project_path, jungleFile: step.jungle_file, device: step.device });
+      // Build to the very file that is pushed, or a stale .prg gets tested.
+      const prg = step.prg_path ?? join(step.project_path, "build", "app.prg");
+      await buildApp({ projectPath: step.project_path, jungleFile: step.jungle_file, device: step.device, output: prg, developerKey: step.developer_key });
       allLog.push("DEPLOY:push");
-      await pushApp({ prgPath: step.prg_path, device: step.device, appSettings: step.app_settings });
-      allLog.push("DEPLOY:open_widget");
-      await sendKey("open_widget");
+      await pushApp({ prgPath: prg, device: step.device, appSettings: step.app_settings });
+      for (const k of step.open_keys ?? (["open_widget"] as const)) {
+        allLog.push(`KEY:${k}`);
+        await sendKey(k);
+      }
       await new Promise((r) => setTimeout(r, 800));
       continue;
     }
 
-    // PS script segment
+    // PS script segment — find if any screenshot step needs crop
+    const anyCropStep = segment.find((s) => s.action === "screenshot" && s.crop);
+    const cropDevice = anyCropStep?.action === "screenshot" ? (anyCropStep.device ?? cachedDevice) : undefined;
+    const segPreset = cropDevice ? DEVICE_CROP_PRESETS[cropDevice] : undefined;
+
     const info = await ensureHandle();
-    const lines = psHeader(info.handle);
+    const lines = psHeader(info.handle, segPreset);
 
     for (const step of segment) {
       if (step.action === "screenshot") {
         const safeName = `${String(frameIndex).padStart(2, "0")}_${step.label.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-        lines.push(`Snap "${safeName}"`);
+        const wantCrop = step.crop ? "$true" : "$false";
+        lines.push(`Snap "${safeName}" ${wantCrop}`);
         frameIndex++;
       } else if (step.action === "key") {
         const delay = step.delay ?? 500;
@@ -478,6 +560,8 @@ async function testSequence(
         }
       } else if (step.action === "wait") {
         lines.push(`Start-Sleep -Milliseconds ${step.ms}`);
+      } else {
+        throw new Error(`Step '${step.action}' is only implemented on macOS so far.`);
       }
     }
 
@@ -503,7 +587,7 @@ async function testSequence(
 
     const frameLabels = segLog.filter((l) => l.startsWith("FRAME:")).map((l) => l.slice(6));
     for (const label of frameLabels) {
-      const filePath = join(frameDir, `${label}.png`);
+      const filePath = join(frameDir, `${label}.jpg`);
       try {
         const buffer = await readFile(filePath);
         allFrames.push({ label, buffer });
@@ -541,12 +625,7 @@ async function launchSimulator(sdkPath?: string): Promise<string> {
   return "Simulator process started but window not detected yet. Try find_simulator in a few seconds.";
 }
 
-async function buildApp(opts: {
-  projectPath: string;
-  jungleFile?: string;
-  device?: string;
-  sdkPath?: string;
-}): Promise<string> {
+async function buildApp(opts: BuildOpts): Promise<string> {
   const sdk = opts.sdkPath ?? cachedSdkPath ?? (await findSdkPath());
   if (!sdk) throw new Error("SDK path not found. Pass sdk_path or install the Connect IQ SDK.");
 
@@ -554,11 +633,12 @@ async function buildApp(opts: {
   if (!java) throw new Error("Java not found. Install JDK and set JAVA_HOME.");
 
   const device = opts.device ?? "fenix7";
+  cachedDevice = device;
   const monkeyc = join(sdk, "monkeyc.bat");
   const jungleFile = opts.jungleFile ?? join(opts.projectPath, "monkey.jungle");
   const devKeyDer = join(opts.projectPath, "developer_key.der");
   const devKeyPlain = join(opts.projectPath, "developer_key");
-  const devKey = existsSync(devKeyDer) ? devKeyDer : devKeyPlain;
+  const devKey = opts.developerKey ?? (existsSync(devKeyDer) ? devKeyDer : devKeyPlain);
 
   if (!existsSync(jungleFile)) throw new Error(`jungle file not found at ${jungleFile}`);
 
@@ -568,7 +648,7 @@ async function buildApp(opts: {
   }
 
   const javaDir = join(java, "..");
-  const cmd = `cmd.exe /C "set PATH=${javaDir};%PATH% && "${monkeyc}" -f "${jungleFile}" -d ${device} -o "${join(outDir, "app.prg")}" -y "${devKey}" -w"`;
+  const cmd = `cmd.exe /C "set PATH=${javaDir};%PATH% && "${monkeyc}" -f "${jungleFile}" -d ${device} -o "${opts.output ?? join(outDir, "app.prg")}" -y "${devKey}" -w${opts.unitTest ? " --unit-test" : ""}"`;
 
   const { stdout, stderr } = await execAsync(cmd, {
     timeout: 120000,
